@@ -7,24 +7,27 @@ on:
       - '**/*.md'
       - 'LICENSE'
       - '.github/CODEOWNERS'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - '.github/CODEOWNERS'
   schedule:
     - cron: "0 2 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
-  packages: write
-  id-token: write
-  attestations: write
 
 concurrency:
-  group: publish-image
+  group: publish-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'main' }}
   cancel-in-progress: false
 
 jobs:
   keepalive:
     name: Keep scheduled workflows enabled
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -38,10 +41,15 @@ jobs:
           gh workflow enable publish.yml
           gh workflow enable ci.yml
 
-  publish:
-    name: Build and publish
+  candidate:
+    name: Check both release platforms
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
+    outputs:
+      digest: ${{ steps.layout.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      tags: ${{ steps.meta.outputs.tags }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
@@ -50,16 +58,24 @@ jobs:
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install OCI image tooling
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
+
+      - name: Resolve one immutable upstream index
+        id: upstream
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/nextcloud-release"
+          cd "$RUNNER_TEMP/nextcloud-release"
+          skopeo inspect --raw docker://docker.io/library/nextcloud:production > upstream.json
+          hash=$(sha256sum upstream.json)
+          echo "ref=docker.io/library/nextcloud@sha256:${hash%% *}" >> "$GITHUB_OUTPUT"
 
       - name: Generate image metadata
         id: meta
@@ -71,25 +87,130 @@ jobs:
             type=sha
             type=schedule,pattern=production-smb-{{date 'YYYYMMDD'}}
 
-      - name: Build and push image
-        id: push
+      - name: Build one multi-platform OCI candidate without publishing
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           pull: true
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: type=oci,dest=${{ runner.temp }}/nextcloud-release/layout,tar=false
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: APT_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
+          build-args: |
+            NEXTCLOUD_IMAGE=${{ steps.upstream.outputs.ref }}
+            APT_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           sbom: true
           provenance: mode=max
 
-      - name: Attest image provenance
+      - name: Start and scan the exact image for each platform
+        id: layout
+        shell: bash
+        env:
+          BUILD_METADATA: ${{ steps.build.outputs.metadata }}
+        run: |
+          work="$RUNNER_TEMP/nextcloud-release"
+          printf '%s' "$BUILD_METADATA" > "$work/build.json"
+          digest=$(python3 tests/release_layout.py "$work/layout" "$work/build.json")
+          bash tests/check-release-candidate.sh "$work" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Pack the verified OCI layout
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: tar -C "$RUNNER_TEMP/nextcloud-release" -cf "$RUNNER_TEMP/nextcloud-oci.tar" layout
+
+      - name: Save this attempt's verified OCI layout
+        id: upload
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nextcloud-oci-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nextcloud-oci.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+
+  publish:
+    name: Publish the verified image
+    needs: candidate
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      CANDIDATE_DIGEST: ${{ needs.candidate.outputs.digest }}
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.artifact }}
+          path: ${{ runner.temp }}/nextcloud-release
+
+      - name: Install OCI image tooling
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Transfer the unchanged index before touching release aliases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/nextcloud-release"
+          shopt -s nullglob
+          archives=(nextcloud-oci.tar */nextcloud-oci.tar)
+          test "${#archives[@]}" -eq 1
+          tar -xf "${archives[0]}"
+          [[ "$CANDIDATE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          actual=$(skopeo inspect --raw oci:layout:candidate | sha256sum)
+          test "sha256:${actual%% *}" = "$CANDIDATE_DIGEST"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          staged="$IMAGE:verified-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          skopeo copy --all --preserve-digests oci:layout:candidate "docker://$staged"
+          actual=$(skopeo inspect --raw "docker://$staged" | sha256sum)
+          test "sha256:${actual%% *}" = "$CANDIDATE_DIGEST"
+
+      - name: Attest the validated index
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ghcr.io/${{ github.repository }}
-          subject-digest: ${{ steps.push.outputs.digest }}
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.CANDIDATE_DIGEST }}
           push-to-registry: true
+
+      - name: Move the compatibility aliases to the verified digest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAGS: ${{ needs.candidate.outputs.tags }}
+        run: |
+          promote() {
+            local tag=$1 actual
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+            skopeo copy --all --preserve-digests "docker://$IMAGE@$CANDIDATE_DIGEST" "docker://$tag"
+            actual=$(skopeo inspect --raw "docker://$tag" | sha256sum)
+            test "sha256:${actual%% *}" = "$CANDIDATE_DIGEST"
+          }
+          mapfile -t aliases <<< "$RELEASE_TAGS"
+          production="$IMAGE:production-smb"
+          seen=false
+          for tag in "${aliases[@]}"; do
+            if [[ "$tag" == "$production" ]]; then
+              seen=true
+            else
+              test "${tag%:*}" = "$IMAGE"
+              promote "$tag"
+            fi
+          done
+          test "$seen" = true
+          promote "$production"
+          printf 'Verified rollback reference: `%s@%s`\n' "$IMAGE" "$CANDIDATE_DIGEST" >> "$GITHUB_STEP_SUMMARY"
