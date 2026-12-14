@@ -49,8 +49,7 @@ def write_view(directory, descriptor):
     }) + "\n")
 
 
-def prepare(layout, metadata):
-    digest = json.loads(metadata.read_text())["containerimage.digest"]
+def prepare(layout, digest):
     path = blob(layout, digest)
     raw = path.read_bytes() if path.exists() else (layout / "index.json").read_bytes()
     require(sha(raw) == digest, "BuildKit index digest does not match local bytes")
@@ -92,4 +91,4 @@ def prepare(layout, metadata):
 
 
 if __name__ == "__main__":
-    print(prepare(Path(sys.argv[1]), Path(sys.argv[2])))
+    print(prepare(Path(sys.argv[1]), sys.argv[2]))
