@@ -108,11 +108,12 @@ jobs:
         id: layout
         shell: bash
         env:
-          BUILD_METADATA: ${{ steps.build.outputs.metadata }}
+          # Only the digest: the full build metadata can exceed the kernel's per-string env limit.
+          BUILD_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           work="$RUNNER_TEMP/nextcloud-release"
-          printf '%s' "$BUILD_METADATA" > "$work/build.json"
-          digest=$(python3 tests/release_layout.py "$work/layout" "$work/build.json")
+          [[ "$BUILD_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          digest=$(python3 tests/release_layout.py "$work/layout" "$BUILD_DIGEST")
           bash tests/check-release-candidate.sh "$work" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 

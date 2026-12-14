@@ -51,16 +51,14 @@ class ReleaseLayoutTest(unittest.TestCase):
             root = Path(temp)
             layout = root / "layout"
             digest = self.make_layout(layout, remove=remove, nested=nested)
-            metadata = root / "build.json"
             if mismatch:
                 (layout / "blobs" / "sha256" / digest[7:]).write_bytes(b"{}")
-            metadata.write_text(json.dumps({"containerimage.digest": digest}))
             if remove or mismatch:
                 with self.assertRaises(ValueError):
-                    prepare(layout, metadata)
+                    prepare(layout, digest)
                 self.assertFalse((root / "amd64").exists())
             else:
-                self.assertEqual(digest, prepare(layout, metadata))
+                self.assertEqual(digest, prepare(layout, digest))
                 for arch in ("amd64", "arm64"):
                     index = json.loads((root / arch / "index.json").read_text())
                     self.assertEqual([arch], [d["platform"]["architecture"] for d in index["manifests"]])
@@ -79,3 +77,8 @@ class ReleaseLayoutTest(unittest.TestCase):
 
     def test_changed_index_rejected(self):
         self.exercise(mismatch=True)
+
+    def test_malformed_digest_rejected(self):
+        for digest in ("", "sha256:" + "A" * 64, "sha256:../" + "a" * 61, '{"containerimage.digest": "x"}'):
+            with tempfile.TemporaryDirectory() as temp, self.assertRaises(ValueError):
+                prepare(Path(temp) / "layout", digest)
