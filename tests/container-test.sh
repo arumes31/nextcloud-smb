@@ -6,7 +6,8 @@ image="${1:-nextcloud-smb:test}"
 php_info="$(docker run --rm "${image}" php --ri smbclient)"
 grep -qi "smbclient support => enabled" <<<"${php_info}"
 
-docker run --rm "${image}" smbclient --version | grep -q '^Version '
+smb_version="$(docker run --rm "${image}" smbclient --version)"
+grep -q '^Version ' <<<"${smb_version}"
 
 configured_user="$(docker image inspect "${image}" --format '{{.Config.User}}')"
 test "${configured_user}" = "33:33"
