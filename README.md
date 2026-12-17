@@ -1,3 +1,12 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg">
+    <img src=".github/assets/banner-light.svg" width="100%" alt="Nextcloud SMB: A Nextcloud Apache image with SMB external storage support.">
+  </picture>
+</p>
+
+<p align="center"><strong>A Nextcloud Apache image with SMB external storage support.</strong></p>
+
 # Nextcloud SMB
 
 A hardened Nextcloud Apache image with the PHP `smbclient`
@@ -7,10 +16,72 @@ Both build stages use the moving `nextcloud:production` tag. CI resolves it to
 one digest for both stages and the upstream vulnerability comparison. CI and the
 daily publisher pull the current base image on every build.
 
-## Run
+## Features
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/features-dark.svg">
+  <img src=".github/assets/features-light.svg" width="100%" alt="Nextcloud Apache, SMB expansion, Unprivileged runtime, Published images, Optional Redis, Two architectures">
+</picture>
+
+
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/how-it-works-dark.svg">
+  <img src=".github/assets/how-it-works-light.svg" width="100%" alt="Pull the published image; Configure Nextcloud; Connect SMB storage">
+</picture>
+
+
+## Quick start: Docker Compose (GHCR)
+
+Use Docker Engine with Compose v2. Save this as `compose.yaml`:
+
+```yaml
+services:
+  nextcloud:
+    image: ghcr.io/arumes31/nextcloud-smb:production-smb
+    ports:
+      - "127.0.0.1:8080:8080" # Keep the first-run installer off the LAN.
+    volumes:
+      - nextcloud:/var/www/html # Persist application configuration and data.
+    restart: unless-stopped
+
+volumes:
+  nextcloud:
+```
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080) on the Docker host. Complete
+the [Nextcloud installation wizard](https://docs.nextcloud.com/server/latest/admin_manual/installation/installation_wizard.html)
+with your intended database. This minimal example does not provision a
+database or a TLS reverse proxy. Configure HTTPS before exposing it beyond
+the host. Then enable Nextcloud's External storage support app and configure
+your [SMB external storage](https://docs.nextcloud.com/server/latest/admin_manual/configuration_files/external_storage/smb.html).
+
+Use `docker compose ps` to check the container health, and
+`docker compose logs nextcloud` if setup stops before the login page.
+
+Both `linux/amd64` and `linux/arm64` are published.
+
+| Image reference | Intended use |
+| --- | --- |
+| `ghcr.io/arumes31/nextcloud-smb:production-smb` | Moving production image, following upstream Nextcloud production. |
+| A published commit tag or `@sha256:…` digest | Reproduce an inspected image for a deliberate deployment or rollback. |
+
+Back up the Nextcloud volume and its database before updating. For an
+existing Compose deployment use `docker compose pull` then
+`docker compose up -d`; keep the original persistent volume and database.
+Use a digest you have verified when a deployment must not change
+automatically.
+
+## Docker run alternative
 
 ```console
-docker run --pull always --name nextcloud-smb --publish 8080:8080 \
+docker run --pull always --name nextcloud-smb --publish 127.0.0.1:8080:8080 \
   --volume nextcloud:/var/www/html \
   ghcr.io/arumes31/nextcloud-smb:production-smb
 ```
@@ -23,6 +94,14 @@ When `REDIS_HOST` is set, the upstream entrypoint configures Redis sessions in a
 pre-created `redis-session.ini` owned by UID 33 with mode `0600`. The PHP
 configuration directory remains root-owned; only this session file is writable
 by the runtime user.
+
+## Configuration
+
+| Setting | Default in the example | Notes |
+| --- | --- | --- |
+| HTTP port | `127.0.0.1:8080` | The container listens on port 8080. Publish externally only with appropriate TLS and access controls. |
+| Persistent data | `nextcloud:/var/www/html` | A bind-mounted directory must be writable by UID 33. |
+| `REDIS_HOST` | Unset | Optional Redis sessions; use your existing Redis service. |
 
 ## Build
 
