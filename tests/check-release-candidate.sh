@@ -20,10 +20,10 @@ for arch in amd64 arm64; do
     skopeo copy "oci:$arch:candidate" "docker-daemon:$tag"
     DOCKER_DEFAULT_PLATFORM="linux/$arch" bash "$source_dir/container-test.sh" "$tag"
     docker image rm "$tag"
-    trivy image --skip-db-update --scanners vuln,secret --format json --ignore-unfixed \
+    trivy image --skip-db-update --scanners vuln,secret --format json \
         --severity HIGH,CRITICAL --exit-code 0 --no-progress --output "/release/$arch-image.json" \
         --input "/release/$arch:candidate"
-    trivy image --skip-db-update --scanners vuln,secret --format json --ignore-unfixed \
+    trivy image --skip-db-update --scanners vuln,secret --format json \
         --severity HIGH,CRITICAL --exit-code 0 --no-progress --output "/release/$arch-base.json" \
         --image-src remote --platform "linux/$arch" "docker.io/library/nextcloud@$baseline"
     for report in "$arch-base.json" "$arch-image.json"; do
